@@ -918,17 +918,18 @@ class FitCorrectUI(ctk.CTk):
             text_lbl.pack(padx=15, pady=(2, 0))
 
             reps_map = {
-                "Beginner": "8 reps",
-                "Standard": "12 reps",
-                "Advanced": "16 reps",
+                "Beginner": 8,
+                "Standard": 12,
+                "Advanced": 16,
             }
 
             reps_lbl = ctk.CTkLabel(
                 card,
-                text=reps_map.get(label, ""),
+                text=f"{reps_map.get(label, 12)} reps",
                 font=("Tilt Warp", 18),
                 text_color=color
             )
+
             reps_lbl.pack(pady=(2, 6))
 
             self.card_widgets[label] = {
@@ -949,6 +950,8 @@ class FitCorrectUI(ctk.CTk):
         assigned = label_map.get(key, "Standard")
 
         self.profile["difficulty"] = assigned
+        self.profile["assigned_reps"] = int(reps_map.get(assigned, 12))
+
 
         update_visuals(assigned)
         self.after(10, lambda: update_visuals(assigned))
