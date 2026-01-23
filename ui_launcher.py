@@ -639,7 +639,7 @@ class FitCorrectUI(ctk.CTk):
         container.pack(expand=True, fill="both")
 
         center_frame = ctk.CTkFrame(container, fg_color=THEME_BG_WHITE)
-        center_frame.place(relx=0.5, rely=0.5, anchor="center")
+        center_frame.place(relx=0.5, rely=0.55, anchor="center")
 
         sw = self.winfo_screenwidth()
         sh = self.winfo_screenheight()
@@ -738,7 +738,7 @@ class FitCorrectUI(ctk.CTk):
             text_color="white",
             font=("Tilt Warp", 28),
             height=88,
-            width=int(scroll_w * 0.92),
+            width=int(scroll_w * 0.83),
             hover_color="#34D399",
             command=add_user_auto
         )
