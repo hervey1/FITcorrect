@@ -877,7 +877,26 @@ def update_lunge_rep(st, lk, rk, hit_knee):
 # ============================================================
 # EXERCISE LOOP
 # ============================================================
-def exercise_loop(cap, user=DEFAULT_USER, difficulty="Standard", profile=None):
+def update_situp_rep(st, knee_val, hit_knee):
+    # Basic sit-up rep latch using knee angle (minimal change).
+    # Thresholds are tighter than squat because sit-up knee range is smaller.
+    down_th = hit_knee + 10.0
+    up_th   = min(hit_knee + 35.0, 175.0)
+
+    if st["phase"] == "up" and knee_val <= down_th:
+        st["phase"] = "down"
+        st["in_rep"] = True
+        st["hit"] = False
+
+    if st["phase"] == "down" and st["in_rep"] and knee_val >= up_th:
+        if st["hit"]:
+            st["good"] += 1
+        else:
+            st["bad"] += 1
+        reset_rep(st)
+
+
+def exercise_loop(cap, user=DEFAULT_USER, difficulty="Standard", profile=None, assigned_reps=12):
     if profile is None:
         profile = load_profile(user)
     if profile is None:
@@ -887,10 +906,23 @@ def exercise_loop(cap, user=DEFAULT_USER, difficulty="Standard", profile=None):
     exercises = ["Bodyweight Squat", "Lunge", "Push-Up", "Sit-Up", "Tree Pose"]
     ex_idx = 0
 
+    # --- workout rules ---
+    REST_SECONDS = 10
+    TREE_HOLD_SECONDS = {8: 10, 12: 15, 16: 20}
+    target_reps = int(assigned_reps)
+    tree_hold = int(TREE_HOLD_SECONDS.get(target_reps, 15))
+
+    in_rest = False
+    rest_end_t = 0.0
+
+    tree_ok_start = None
+    tree_done = False
+
     reps = {
         "Bodyweight Squat": rep_state_new(),
         "Lunge": rep_state_new(),
         "Push-Up": rep_state_new(),
+        "Sit-Up": rep_state_new(),   # ✅ add sit-up counting
     }
 
     smoothers = {
@@ -920,6 +952,15 @@ def exercise_loop(cap, user=DEFAULT_USER, difficulty="Standard", profile=None):
         elif title == "Tree Pose":
             draw_subset(img, lm, TREE_IDX_NO_HEAD, TREE_CONN_NO_HEAD)
 
+    def reset_for_next():
+        for dq in smoothers.values():
+            dq.clear()
+        for k in reps:
+            reset_rep(reps[k])
+        nonlocal tree_ok_start, tree_done
+        tree_ok_start = None
+        tree_done = False
+
     last_display = {ex: None for ex in exercises}
 
     with mp_pose.Pose(min_detection_confidence=0.5, min_tracking_confidence=0.5) as pose:
@@ -934,10 +975,55 @@ def exercise_loop(cap, user=DEFAULT_USER, difficulty="Standard", profile=None):
             img = frame.copy()
 
             title = exercises[ex_idx]
+
+            # Header
             cv2.putText(img, f"Exercise: {title}", (30, 40),
                         cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 0), 2)
-            cv2.putText(img, "Keys: N=Next  Q=Quit  F=Toggle Fullscreen", (30, 80),
+            cv2.putText(img, "Keys: Q=Quit  F=Toggle Fullscreen  N=Skip", (30, 80),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.75, (230, 230, 230), 2)
+
+            # Target display
+            if title == "Tree Pose":
+                cv2.putText(img, f"Target: hold {tree_hold}s", (30, 110),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.85, (230, 230, 230), 2)
+            else:
+                cv2.putText(img, f"Target: {target_reps} reps", (30, 110),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.85, (230, 230, 230), 2)
+
+            # ----------------------------
+            # REST MODE (no evaluation)
+            # ----------------------------
+            if in_rest:
+                send_off_all()
+                remaining = int(max(0, rest_end_t - time.time()))
+
+                cv2.putText(img, "REST", (30, 160),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.6, (255, 255, 0), 3)
+                cv2.putText(img, f"Next in {remaining}s", (30, 210),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.1, (230, 230, 230), 2)
+
+                if remaining <= 0:
+                    in_rest = False
+                    reset_for_next()
+                    ex_idx = (ex_idx + 1) % len(exercises)
+
+                show_frame(img)
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord("q"):
+                    send_off_all()
+                    break
+                elif key == ord("n"):
+                    # skip rest early
+                    in_rest = False
+                    reset_for_next()
+                    ex_idx = (ex_idx + 1) % len(exercises)
+                elif key == ord("f"):
+                    try:
+                        cur = cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_FULLSCREEN)
+                        make_fullscreen(WINDOW_NAME, enable=(cur != cv2.WINDOW_FULLSCREEN))
+                    except Exception:
+                        pass
+                continue
 
             display_good = None
             info = ""
@@ -951,6 +1037,9 @@ def exercise_loop(cap, user=DEFAULT_USER, difficulty="Standard", profile=None):
                 if ok_now is None:
                     display_good = None
                 else:
+                    # ----------------------------
+                    # REP EXERCISES
+                    # ----------------------------
                     if title in reps:
                         st = reps[title]
 
@@ -974,34 +1063,74 @@ def exercise_loop(cap, user=DEFAULT_USER, difficulty="Standard", profile=None):
                             hit_knee = float(profile["exercises"]["Lunge"]["hit_deg"])
                             update_lunge_rep(st, lk, rk, hit_knee)
 
+                        elif title == "Sit-Up":
+                            knee = smooth_push(smoothers["sit_knee"], metric_situp_knee(lm))
+                            hit_knee = float(profile["exercises"]["Sit-Up"]["hit_deg"])
+                            update_situp_rep(st, knee, hit_knee)
+
+                        # display_good based on rep phase
                         if st["in_rep"]:
                             display_good = True if st["hit"] else False
                         else:
                             display_good = True if ok_now else False
+
+                        # show counts
+                        cv2.putText(img, f"Reps OK: {st['good']}/{target_reps}", (30, 230),
+                                    cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 0), 2)
+                        cv2.putText(img, f"Reps BAD: {st['bad']}", (30, 270),
+                                    cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
+
+                        # ✅ completion -> rest -> next
+                        if st["good"] >= target_reps:
+                            send_off_all()
+                            in_rest = True
+                            rest_end_t = time.time() + REST_SECONDS
+                            last_display[title] = None  # reset buzz latch
+                            tree_ok_start = None
+                            tree_done = False
+
+                    # ----------------------------
+                    # TREE POSE (HOLD)
+                    # ----------------------------
+                    elif title == "Tree Pose":
+                        display_good = True if ok_now else False
+
+                        if display_good is True:
+                            if tree_ok_start is None:
+                                tree_ok_start = time.time()
+                            held = time.time() - tree_ok_start
+
+                            cv2.putText(img, f"Hold: {held:.1f}/{tree_hold}s", (30, 230),
+                                        cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 0), 2)
+
+                            if held >= tree_hold and not tree_done:
+                                tree_done = True
+                                send_off_all()
+                                in_rest = True
+                                rest_end_t = time.time() + REST_SECONDS
+                                last_display[title] = None
+                        else:
+                            tree_ok_start = None
+
                     else:
                         display_good = True if ok_now else False
 
+                # UI label
                 if display_good is True:
-                    cv2.putText(img, "GOOD", (30, 140),
+                    cv2.putText(img, "GOOD", (30, 160),
                                 cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 255, 0), 3)
                 elif display_good is False:
-                    cv2.putText(img, "ADJUST", (30, 140),
+                    cv2.putText(img, "ADJUST", (30, 160),
                                 cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 255), 3)
                 else:
-                    cv2.putText(img, "NOT VISIBLE", (30, 140),
+                    cv2.putText(img, "NOT VISIBLE", (30, 160),
                                 cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 165, 255), 2)
 
                 if info:
-                    cv2.putText(img, info, (30, 180),
+                    cv2.putText(img, info, (30, 200),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.8, (230, 230, 230), 2)
 
-                if title in reps:
-                    st = reps[title]
-                    cv2.putText(img, f"Reps OK: {st['good']}", (30, 230),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 0), 2)
-                    cv2.putText(img, f"Reps BAD: {st['bad']}", (30, 270),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
-
+                # ---- Limb buzz control ----
                 limbs = limbs_for_bad_form(title, lm)
                 if display_good is False:
                     send_on_keepalive(limbs)
@@ -1014,10 +1143,11 @@ def exercise_loop(cap, user=DEFAULT_USER, difficulty="Standard", profile=None):
                 last_display[title] = display_good
 
             else:
-                cv2.putText(img, "No body detected", (30, 140),
+                cv2.putText(img, "No body detected", (30, 160),
                             cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 165, 255), 2)
                 send_off_all()
                 last_display[title] = None
+                tree_ok_start = None
 
             show_frame(img)
             key = cv2.waitKey(1) & 0xFF
@@ -1025,11 +1155,9 @@ def exercise_loop(cap, user=DEFAULT_USER, difficulty="Standard", profile=None):
                 send_off_all()
                 break
             elif key == ord("n"):
+                # manual skip override
                 send_off_all()
-                for dq in smoothers.values():
-                    dq.clear()
-                for k in reps:
-                    reset_rep(reps[k])
+                reset_for_next()
                 ex_idx = (ex_idx + 1) % len(exercises)
             elif key == ord("f"):
                 try:
@@ -1037,6 +1165,7 @@ def exercise_loop(cap, user=DEFAULT_USER, difficulty="Standard", profile=None):
                     make_fullscreen(WINDOW_NAME, enable=(cur != cv2.WINDOW_FULLSCREEN))
                 except Exception:
                     pass
+
 
 # ============================================================
 # MAIN
@@ -1057,6 +1186,8 @@ if __name__ == "__main__":
             profile_json_path = a
             break
 
+    assigned_reps = 12
+
     if profile_json_path:
         try:
             with open(profile_json_path, "r", encoding="utf-8") as f:
@@ -1064,6 +1195,8 @@ if __name__ == "__main__":
             user = ui_profile.get("user", user) or user
             difficulty = ui_profile.get("difficulty", difficulty) or difficulty
             camera_index = int(ui_profile.get("camera_index", camera_index))
+            assigned_reps = int(ui_profile.get("assigned_reps", assigned_reps))
+
         except Exception as e:
             print("⚠️ Failed to read UI profile.json:", e)
 
