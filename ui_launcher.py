@@ -1,5 +1,17 @@
 # ==============================
-# FILE: ui_launcher.py
+# FILE: ui_launcher.py  (FULL, updated - "minimal" approach)
+#
+# What you asked for (minimal, no deep refactor):
+# 1) ✅ Profile setup is FULLSCREEN (CustomTkinter window)
+# 2) ✅ Seamless handoff UX: UI does NOT close; it hides while core runs, then returns
+#    (This avoids the annoying close/open of the PROFILE window.)
+# 3) ⚠️ True single-window camera inside UI is NOT done here (that’s the “embed” approach).
+#    This is minimal: core still uses OpenCV window, but launcher stays alive.
+#
+# Notes:
+# - Fullscreen toggle: F11
+# - Exit fullscreen: F11 again
+# - ESC still behaves like your “back” navigation (kept as-is)
 # ==============================
 
 import os
@@ -243,17 +255,13 @@ def bmi_interval_from_ranges(height_label: str, weight_label: str):
     h_min, h_max = hr
     w_min, w_max = wr
 
-    # ✅ BMI formula independent of age/sex
+    # BMI = kg / m^2
     bmi_min = w_min / (h_max * h_max)
     bmi_max = w_max / (h_min * h_min)
     return round(bmi_min, 2), round(bmi_max, 2)
 
 
 def bmi_class_from_midpoint(bmin: float, bmax: float) -> str:
-    """
-    Efficient + stable fix: classify using midpoint BMI, not overlap.
-    Prevents "any overlap wins" behavior.
-    """
     bmi_mid = (bmin + bmax) / 2.0
     if bmi_mid >= 30.0:
         return "Obese"
@@ -303,8 +311,11 @@ class FitCorrectUI(ctk.CTk):
 
         ctk.set_appearance_mode("Light")
         self.title("FitCorrect")
-        self.geometry("1000x700")
-        self.resizable(False, False)
+
+        # ✅ Fullscreen launcher
+        self.resizable(True, True)
+        self.attributes("-fullscreen", True)
+
         self.configure(fg_color=THEME_BG_WHITE)
         self.protocol("WM_DELETE_WINDOW", self.on_closing)
 
@@ -351,7 +362,7 @@ class FitCorrectUI(ctk.CTk):
         self.title_lbl = ctk.CTkLabel(self.header, text="PROFILE SETUP", font=THEME_FONT_TITLE, text_color=THEME_GREEN)
         self.title_lbl.grid(row=0, column=0, pady=(0, 5))
 
-        self.progress_bar = ctk.CTkProgressBar(self.header, width=400, height=10, progress_color=THEME_GREEN, fg_color="#E5E7EB")
+        self.progress_bar = ctk.CTkProgressBar(self.header, width=520, height=10, progress_color=THEME_GREEN, fg_color="#E5E7EB")
         self.progress_bar.set(0)
         self.progress_bar.grid(row=1, column=0, pady=(0, 15))
 
@@ -360,7 +371,7 @@ class FitCorrectUI(ctk.CTk):
 
         # --- CONTENT ---
         self.content = ctk.CTkFrame(self, fg_color=THEME_BG_WHITE, corner_radius=0)
-        self.content.grid(row=1, column=0, sticky="nsew", padx=50, pady=(20, 0))
+        self.content.grid(row=1, column=0, sticky="nsew", padx=80, pady=(20, 0))
         self.content.grid_columnconfigure(0, weight=1)
 
         # --- FOOTER ---
@@ -417,7 +428,18 @@ class FitCorrectUI(ctk.CTk):
     # LIFECYCLE
     # ---------------------------
     def on_closing(self):
-        self.destroy()
+        # safety: if we hid the window and user tries to close
+        try:
+            self.destroy()
+        except Exception:
+            pass
+
+    def _toggle_fullscreen(self):
+        try:
+            cur = bool(self.attributes("-fullscreen"))
+            self.attributes("-fullscreen", not cur)
+        except Exception:
+            pass
 
     def _bind_keys(self):
         self.bind("<Up>", self._nav_up)
@@ -426,14 +448,15 @@ class FitCorrectUI(ctk.CTk):
         self.bind("<Right>", self._nav_right)
         self.bind("<Return>", self._nav_select)
         self.bind("<BackSpace>", lambda e: self._back())
-        self.bind("<Escape>", lambda e: self._back())
+        self.bind("<Escape>", lambda e: self._back())  # keep your original behavior
+        self.bind("<F11>", lambda e: self._toggle_fullscreen())
 
     def _clear_content(self):
         for w in self.content.winfo_children():
             w.destroy()
 
     # ---------------------------
-    # CORE LAUNCH
+    # CORE LAUNCH (minimal seamless UX)
     # ---------------------------
     def _core_calibration_profile_path(self, user_id: str):
         uid = safe_id(user_id) or "DEFAULT"
@@ -445,7 +468,6 @@ class FitCorrectUI(ctk.CTk):
             return False
         bmin, bmax = interval
 
-        # stable classification (midpoint)
         bcls = bmi_class_from_midpoint(bmin, bmax)
 
         self.profile["bmi_est_min"] = bmin
@@ -458,7 +480,6 @@ class FitCorrectUI(ctk.CTk):
             injuries=self.profile.get("injuries") or [],
         )
 
-        # ➕ apply age safety modifier (BMI unchanged)
         diff = apply_age_modifier(diff, self.profile.get("age") or "")
 
         self.profile["difficulty"] = diff
@@ -466,6 +487,12 @@ class FitCorrectUI(ctk.CTk):
         return True
 
     def _launch_core(self):
+        """
+        Minimal seamless transfer:
+        - Launcher DOES NOT close.
+        - Launcher hides (withdraw) while core runs.
+        - When core exits, launcher returns to user list.
+        """
         try:
             self.profile["last_updated"] = int(time.time())
 
@@ -482,16 +509,44 @@ class FitCorrectUI(ctk.CTk):
                 json.dump(self.profile, f, indent=2)
 
             core_path = os.path.join(SCRIPT_DIR, "fitcorrect_core.py")
-            if self.profile["has_calibration"]:
-                subprocess.Popen([sys.executable, core_path, profile_json])
-            else:
-                subprocess.Popen([sys.executable, core_path, "--calibrate", profile_json])
+
+            if not os.path.exists(core_path):
+                messagebox.showerror("Launch Error", f"Missing file:\n{core_path}")
+                return
+
+            cmd = [sys.executable, core_path]
+            if not self.profile["has_calibration"]:
+                cmd.append("--calibrate")
+            cmd.append(profile_json)
+
+            # ✅ Hide launcher instead of closing it
+            self.update_idletasks()
+            self.withdraw()
+
+            # Block until the core exits (so we can restore launcher)
+            subprocess.run(cmd, check=False)
 
         except Exception as e:
+            try:
+                self.deiconify()
+            except Exception:
+                pass
             messagebox.showerror("Launch Error", f"Failed to open fitcorrect_core.py\n\n{e}")
             return
+        finally:
+            # ✅ Bring launcher back after core closes
+            try:
+                self.deiconify()
+                self.lift()
+                self.focus_force()
+            except Exception:
+                pass
 
-        self.on_closing()
+            # Refresh user list page
+            try:
+                self._show_page(1)
+            except Exception:
+                pass
 
     # ---------------------------
     # AUTO-SCROLL (PAGE 1): FOLLOW HIGHLIGHT + CENTER
@@ -564,14 +619,18 @@ class FitCorrectUI(ctk.CTk):
         if os.path.exists(img_path):
             try:
                 pil_img = Image.open(img_path)
-                logo_img = ctk.CTkImage(pil_img, size=(1000, 562.5))
+                # scale logo a bit bigger for fullscreen
+                sw = self.winfo_screenwidth()
+                logo_w = min(1100, int(sw * 0.65))
+                logo_h = int(logo_w * 0.5625)
+                logo_img = ctk.CTkImage(pil_img, size=(logo_w, logo_h))
                 ctk.CTkLabel(container, text="", image=logo_img).place(relx=0.5, rely=0.45, anchor="center")
             except Exception:
                 pass
         else:
             ctk.CTkLabel(container, text="FIT CORRECT", font=("Milescut", 80), text_color=THEME_GREEN).place(relx=0.5, rely=0.45, anchor="center")
 
-        ctk.CTkLabel(container, text="PRESS ENTER TO START", font=("Tilt Warp", 20), text_color="gray").place(relx=0.5, rely=0.8, anchor="center")
+        ctk.CTkLabel(container, text="PRESS ENTER TO START", font=("Tilt Warp", 22), text_color="gray").place(relx=0.5, rely=0.8, anchor="center")
         self.nav_items.append({"widget": None, "action": self._next})
 
     def _page_user_select(self):
@@ -582,11 +641,16 @@ class FitCorrectUI(ctk.CTk):
         center_frame = ctk.CTkFrame(container, fg_color=THEME_BG_WHITE)
         center_frame.place(relx=0.5, rely=0.5, anchor="center")
 
+        sw = self.winfo_screenwidth()
+        sh = self.winfo_screenheight()
+        scroll_w = min(950, int(sw * 0.60))
+        scroll_h = min(760, int(sh * 0.62))
+
         self.user_scroll = ctk.CTkScrollableFrame(
             center_frame,
             fg_color=THEME_BG_WHITE,
-            width=520,
-            height=420,
+            width=scroll_w,
+            height=scroll_h,
         )
         self.user_scroll.pack()
 
@@ -643,9 +707,9 @@ class FitCorrectUI(ctk.CTk):
                 text=display_name(uid),
                 fg_color=THEME_GREY_BTN,
                 text_color="#4EB977",
-                font=("Tilt Warp", 26),
-                height=80,
-                width=390,
+                font=("Tilt Warp", 28),
+                height=88,
+                width=int(scroll_w * 0.72),
                 hover_color="#D1D5DB",
                 command=lambda u=uid: select_existing(u)
             )
@@ -657,8 +721,8 @@ class FitCorrectUI(ctk.CTk):
                 fg_color="#EF4444",
                 text_color="white",
                 font=("Arial", 28, "bold"),
-                height=80,
-                width=90,
+                height=88,
+                width=100,
                 hover_color="#DC2626",
                 command=lambda u=uid: delete_profile(u)
             )
@@ -672,9 +736,9 @@ class FitCorrectUI(ctk.CTk):
             text="+ ADD USER",
             fg_color=THEME_GREEN,
             text_color="white",
-            font=("Tilt Warp", 26),
-            height=80,
-            width=490,
+            font=("Tilt Warp", 28),
+            height=88,
+            width=int(scroll_w * 0.92),
             hover_color="#34D399",
             command=add_user_auto
         )
@@ -693,7 +757,7 @@ class FitCorrectUI(ctk.CTk):
 
         for i, opt in enumerate(options):
             wrapper = ctk.CTkFrame(container, fg_color=THEME_BG_WHITE, corner_radius=8)
-            wrapper.pack(pady=8, anchor="w")
+            wrapper.pack(pady=10, anchor="w")
 
             rb = ctk.CTkRadioButton(
                 wrapper, text=opt, variable=selected_var, value=opt,
@@ -736,7 +800,7 @@ class FitCorrectUI(ctk.CTk):
 
         for opt in INJURY_OPTIONS:
             wrapper = ctk.CTkFrame(container, fg_color=THEME_BG_WHITE, corner_radius=8)
-            wrapper.pack(pady=8, anchor="w")
+            wrapper.pack(pady=10, anchor="w")
 
             cb = ctk.CTkCheckBox(
                 wrapper, text=opt, variable=vars_[opt], command=enforce_healthy,
@@ -753,11 +817,11 @@ class FitCorrectUI(ctk.CTk):
             fg_color=THEME_GREEN,
             font=("Tilt Warp", 20, "bold"),
             text_color="white",
-            height=50,
-            width=260,
+            height=60,
+            width=320,
             command=self._next
         )
-        done_btn.pack(pady=20)
+        done_btn.pack(pady=24)
         self.nav_items.append({"widget": done_btn, "action": self._next})
 
         def validate():
@@ -775,7 +839,6 @@ class FitCorrectUI(ctk.CTk):
         self._validate_current = validate
 
     def _page_difficulty_display(self):
-    
         if not self._compute_bmi_and_assign():
             messagebox.showerror("BMI Error", "Could not compute BMI from selected height/weight ranges.")
             self._back()
@@ -784,7 +847,7 @@ class FitCorrectUI(ctk.CTk):
         self._validate_current = lambda: True
 
         container = ctk.CTkFrame(self.content, fg_color=THEME_BG_WHITE)
-        container.pack(fill="both", expand=True, pady=(0,0))
+        container.pack(fill="both", expand=True, pady=(0, 0))
 
         cards_frame = ctk.CTkFrame(container, fg_color=THEME_BG_WHITE)
         cards_frame.place(relx=0.5, rely=0.35, anchor="center")
@@ -830,21 +893,14 @@ class FitCorrectUI(ctk.CTk):
 
                 if "reps_label" in w and w["reps_label"] is not None:
                     w["reps_label"].configure(
-                        font=("Arial", 18, "bold") if is_sel else ("Arial", 16),
-                        text_color=THEME_DARK_TEXT if is_sel else "gray"
-                    )
-
-                if "reps_label" in w and w["reps_label"] is not None:
-                    w["reps_label"].configure(
                         font=("Tilt Warp", 20, "bold") if is_sel else ("Tilt Warp", 18),
-                        text_color=w["color"]  # keep same color always
+                        text_color=w["color"]
                     )
-
 
         def build_card(col_idx, label, color):
             card = ctk.CTkFrame(cards_frame, fg_color=THEME_BG_WHITE, corner_radius=8,
                                 border_width=2, border_color=THEME_BG_WHITE)
-            card.grid(row=0, column=col_idx, padx=10, sticky="nsew")
+            card.grid(row=0, column=col_idx, padx=18, sticky="nsew")
 
             icon_lbl = None
             if images_loaded:
@@ -853,7 +909,6 @@ class FitCorrectUI(ctk.CTk):
             else:
                 ctk.CTkLabel(card, text="[IMG]", text_color="gray").pack(pady=(6, 3))
 
-            # Title
             text_lbl = ctk.CTkLabel(
                 card,
                 text=label,
@@ -884,13 +939,10 @@ class FitCorrectUI(ctk.CTk):
                 "reps_label": reps_lbl,
             }
 
-
-
         build_card(0, "Beginner", COLOR_BEGINNER)
         build_card(1, "Standard", COLOR_STANDARD)
         build_card(2, "Advanced", COLOR_ADVANCED)
 
-        # normalize + force-sync
         raw = (self.profile.get("difficulty") or "Standard")
         key = str(raw).strip().lower()
         label_map = {"beginner": "Beginner", "standard": "Standard", "advanced": "Advanced"}
@@ -972,7 +1024,6 @@ class FitCorrectUI(ctk.CTk):
             step_num = max(0, self.page_index - 1)
             self.progress_bar.set(step_num / total_steps)
 
-            
     def _next(self):
         if self.page_index == len(self.pages) - 1:
             self._launch_core()

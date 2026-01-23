@@ -1,7 +1,14 @@
 # ===========================
 # fitcorrect_core.py
-# (FULL: Original + HTTP /on /off limb buzzing, limb mapping as agreed)
+# FULL (Updated for minimal flow)
+#
+# ✅ One OpenCV window name for calibration + exercise
+# ✅ Fullscreen by default
+# ✅ Letterboxed rendering (no stretching)
+# ✅ Single camera capture reused (no reopen)
+# ✅ Buzz safety: off when not visible
 # ===========================
+
 import cv2
 import mediapipe as mp
 import math
@@ -11,8 +18,8 @@ import json
 from statistics import median
 from collections import deque
 
-# NEW: HTTP client (built-in)
 import urllib.request
+import numpy as np
 
 # ============================================================
 # CONFIG
@@ -35,38 +42,71 @@ DIFFICULTY_SCALE = {
 MAX_MAD_DEG = 18.0
 MAX_MAD_TREE = 0.06
 
-# Horizontal requirement (normalized image coords)
-HORIZONTAL_MAX_SLOPE = 0.22  # lower = stricter
-
-# Smoothing to reduce jitter
+HORIZONTAL_MAX_SLOPE = 0.22
 SMOOTH_WIN = 5
 
-# Latching uses slightly looser tolerance so movement is allowed
 HIT_TOL_MULT = {
     "Bodyweight Squat": 1.3,
     "Lunge": 1.4,
     "Push-Up": 1.4,
-    "Sit-Up": 1.0,      # keep strict to avoid confusion
+    "Sit-Up": 1.0,
     "Tree Pose": 1.2,
 }
 
-# Do NOT allow deeper than calibration by more than this margin.
-# Smaller angle = deeper for knees/elbows in this project.
 ROM_DEEP_MARGIN_DEG = {
     "Beginner": 10.0,
     "Standard": 7.0,
     "Advanced": 5.0,
 }
 
-# ============================================================
-# REQUIRED FORM CONSTRAINTS (ALWAYS ENFORCED)
-# ============================================================
-# Squat form constraints:
 SQUAT_HIP_MIN, SQUAT_HIP_MAX = 90.0, 120.0
 SQUAT_TOE_MIN, SQUAT_TOE_MAX = 15.0, 45.0
 
 mp_pose = mp.solutions.pose
 PL = mp_pose.PoseLandmark
+
+# ============================================================
+# WINDOW (fullscreen + letterbox)
+# ============================================================
+WINDOW_NAME = "FitCorrect"
+
+def make_fullscreen(window_name=WINDOW_NAME, enable=True):
+    cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
+    if enable:
+        cv2.setWindowProperty(window_name, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+    else:
+        cv2.setWindowProperty(window_name, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_NORMAL)
+
+def _get_window_wh(window_name=WINDOW_NAME, fallback=(1280, 720)):
+    try:
+        x, y, w, h = cv2.getWindowImageRect(window_name)
+        if w > 0 and h > 0:
+            return w, h
+    except Exception:
+        pass
+    return fallback
+
+def letterbox_to(img, target_w, target_h):
+    """Resize with preserved aspect ratio + black bars."""
+    h, w = img.shape[:2]
+    if h <= 0 or w <= 0:
+        return img
+
+    scale = min(target_w / w, target_h / h)
+    new_w = max(1, int(w * scale))
+    new_h = max(1, int(h * scale))
+
+    resized = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+    canvas = np.zeros((target_h, target_w, 3), dtype=np.uint8)
+    x0 = (target_w - new_w) // 2
+    y0 = (target_h - new_h) // 2
+    canvas[y0:y0 + new_h, x0:x0 + new_w] = resized
+    return canvas
+
+def show_frame(img):
+    ww, wh = _get_window_wh(WINDOW_NAME)
+    out = letterbox_to(img, ww, wh)
+    cv2.imshow(WINDOW_NAME, out)
 
 # ============================================================
 # ESP HTTP BUZZ (Pi -> ESP-01S)
@@ -80,7 +120,7 @@ LIMB_IPS = {
 
 HTTP_PORT = 80
 HTTP_TIMEOUT_S = 0.12
-HTTP_ON_COOLDOWN_S = 0.30  # keepalive rate (per limb)
+HTTP_ON_COOLDOWN_S = 0.30
 
 _last_http_on = {k: 0.0 for k in LIMB_IPS.keys()}
 
@@ -94,9 +134,6 @@ def _http_get(ip: str, path: str) -> bool:
         return False
 
 def send_on_keepalive(limbs):
-    """
-    Call /on periodically while ADJUST (rate-limited per limb).
-    """
     now = time.time()
     for limb in limbs:
         ip = LIMB_IPS.get(limb)
@@ -108,9 +145,6 @@ def send_on_keepalive(limbs):
         _http_get(ip, "/on")
 
 def send_off(limbs):
-    """
-    Call /off (best effort).
-    """
     for limb in limbs:
         ip = LIMB_IPS.get(limb)
         if ip:
@@ -120,27 +154,22 @@ def send_off_all():
     send_off(list(LIMB_IPS.keys()))
 
 # ============================================================
-# LIMB MAPPING (as agreed)
+# LIMB MAPPING
 # ============================================================
 def limbs_for_bad_form(title: str, lm):
-    # Squat -> both legs
     if title == "Bodyweight Squat":
         return ["left_leg", "right_leg"]
 
-    # Lunge -> whichever knee is more bent (smaller angle)
     if title == "Lunge":
         lk, rk = metric_lunge_knees(lm)
         return ["left_leg"] if lk < rk else ["right_leg"]
 
-    # Push-up -> both hands
     if title == "Push-Up":
         return ["left_hand", "right_hand"]
 
-    # Sit-up -> both legs
     if title == "Sit-Up":
         return ["left_leg", "right_leg"]
 
-    # Tree -> both legs
     if title == "Tree Pose":
         return ["left_leg", "right_leg"]
 
@@ -169,14 +198,13 @@ def load_profile(user: str):
         return json.load(f)
 
 # ============================================================
-# GEOMETRY (2D)
+# GEOMETRY
 # ============================================================
 def lm_xyv(lm, idx: int):
     p = lm[idx]
     return (float(p.x), float(p.y)), float(getattr(p, "visibility", 1.0))
 
 def angle_2d(a, b, c):
-    """Angle ABC at B (2D)."""
     bax, bay = a[0] - b[0], a[1] - b[1]
     bcx, bcy = c[0] - b[0], c[1] - b[1]
     denom = max(math.hypot(bax, bay) * math.hypot(bcx, bcy), 1e-6)
@@ -203,7 +231,7 @@ def smooth_push(buf: deque, v: float):
     return float(median(buf)) if buf else float(v)
 
 # ============================================================
-# DRAW HELPERS
+# DRAW
 # ============================================================
 def _to_px(img, xy):
     h, w = img.shape[:2]
@@ -252,7 +280,6 @@ def filtered_connections_excluding(indices_to_exclude):
 TREE_CONN_NO_HEAD = filtered_connections_excluding(HEAD_IDX)
 TREE_IDX_NO_HEAD = [lm.value for lm in PL if lm.value not in set(HEAD_IDX)]
 
-# Squat: one side + toe + shoulder for hip angle
 SQUAT_SIDE = {
     "left":  [PL.LEFT_SHOULDER.value, PL.LEFT_HIP.value, PL.LEFT_KNEE.value, PL.LEFT_ANKLE.value, PL.LEFT_FOOT_INDEX.value],
     "right": [PL.RIGHT_SHOULDER.value, PL.RIGHT_HIP.value, PL.RIGHT_KNEE.value, PL.RIGHT_ANKLE.value, PL.RIGHT_FOOT_INDEX.value],
@@ -270,7 +297,6 @@ SQUAT_CONN_RIGHT = [
     (PL.RIGHT_ANKLE.value, PL.RIGHT_FOOT_INDEX.value),
 ]
 
-# Lunge
 LUNGE_IDX = [
     PL.LEFT_HIP.value, PL.LEFT_KNEE.value, PL.LEFT_ANKLE.value, PL.LEFT_FOOT_INDEX.value,
     PL.RIGHT_HIP.value, PL.RIGHT_KNEE.value, PL.RIGHT_ANKLE.value, PL.RIGHT_FOOT_INDEX.value,
@@ -284,7 +310,6 @@ LUNGE_CONN = [
     (PL.RIGHT_ANKLE.value, PL.RIGHT_FOOT_INDEX.value),
 ]
 
-# Push-up
 PUSHUP_IDX = [
     PL.LEFT_SHOULDER.value, PL.LEFT_ELBOW.value, PL.LEFT_WRIST.value,
     PL.LEFT_HIP.value, PL.LEFT_KNEE.value, PL.LEFT_ANKLE.value, PL.LEFT_FOOT_INDEX.value,
@@ -298,7 +323,6 @@ PUSHUP_CONN = [
     (PL.LEFT_ANKLE.value, PL.LEFT_FOOT_INDEX.value),
 ]
 
-# Sit-up
 SITUP_IDX = [
     PL.LEFT_SHOULDER.value, PL.LEFT_HIP.value, PL.LEFT_KNEE.value,
     PL.LEFT_ANKLE.value, PL.LEFT_FOOT_INDEX.value,
@@ -481,10 +505,8 @@ def plausibility_tree(lm):
     return True, ""
 
 # ============================================================
-# CALIBRATION + EVALUATION + REP LATCHING + LOOP
-# (same as your original; unchanged except buzzing hook in exercise_loop)
+# CALIBRATION
 # ============================================================
-
 def _calibrate_one_metric(cap, pose, title, required_indices, draw_fn, metric_fn, accept_fn,
                           accept_range=None, max_mad=MAX_MAD_DEG):
     samples = []
@@ -502,7 +524,7 @@ def _calibrate_one_metric(cap, pose, title, required_indices, draw_fn, metric_fn
 
         cv2.putText(img, f"Calibration: {title}", (30, 40),
                     cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 0), 2)
-        cv2.putText(img, "Hold still. Keys: N=Skip  Q=Quit", (30, 80),
+        cv2.putText(img, "Keys: N=Skip  Q=Quit  F=Toggle Fullscreen", (30, 80),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.75, (230, 230, 230), 2)
 
         if res.pose_landmarks:
@@ -554,19 +576,20 @@ def _calibrate_one_metric(cap, pose, title, required_indices, draw_fn, metric_fn
             cv2.putText(img, "No body detected", (30, 120),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 165, 255), 2)
 
-        cv2.imshow("Calibration", img)
+        show_frame(img)
         key = cv2.waitKey(1) & 0xFF
         if key == ord("q"):
             return None
         if key == ord("n"):
             return "SKIP"
+        if key == ord("f"):
+            try:
+                cur = cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_FULLSCREEN)
+                make_fullscreen(WINDOW_NAME, enable=(cur != cv2.WINDOW_FULLSCREEN))
+            except Exception:
+                pass
 
-def calibration_phase(camera_index=0, user=DEFAULT_USER, difficulty="Standard"):
-    cap = cv2.VideoCapture(camera_index)
-    if not cap.isOpened():
-        print("⚠️ Camera not available.")
-        return None
-
+def calibration_phase(cap, user=DEFAULT_USER, difficulty="Standard"):
     profile = {"user": user, "difficulty": difficulty, "timestamp": int(time.time()), "exercises": {}}
 
     def draw_squat(img, lm):
@@ -599,7 +622,7 @@ def calibration_phase(camera_index=0, user=DEFAULT_USER, difficulty="Standard"):
             max_mad=MAX_MAD_DEG
         )
         if r is None:
-            cap.release(); cv2.destroyAllWindows(); return None
+            return None
         if r != "SKIP":
             profile["exercises"]["Bodyweight Squat"] = {"hit_deg": r[0], "tol": r[1]}
 
@@ -617,7 +640,7 @@ def calibration_phase(camera_index=0, user=DEFAULT_USER, difficulty="Standard"):
             max_mad=MAX_MAD_DEG
         )
         if r is None:
-            cap.release(); cv2.destroyAllWindows(); return None
+            return None
         if r != "SKIP":
             profile["exercises"]["Lunge"] = {"hit_deg": r[0], "tol": r[1]}
 
@@ -631,7 +654,7 @@ def calibration_phase(camera_index=0, user=DEFAULT_USER, difficulty="Standard"):
             max_mad=MAX_MAD_DEG
         )
         if r is None:
-            cap.release(); cv2.destroyAllWindows(); return None
+            return None
         if r != "SKIP":
             profile["exercises"]["Push-Up"] = {"hit_deg": r[0], "tol": r[1]}
 
@@ -645,7 +668,7 @@ def calibration_phase(camera_index=0, user=DEFAULT_USER, difficulty="Standard"):
             max_mad=MAX_MAD_DEG
         )
         if r is None:
-            cap.release(); cv2.destroyAllWindows(); return None
+            return None
         if r != "SKIP":
             profile["exercises"]["Sit-Up"] = {"hit_deg": r[0], "tol": r[1]}
 
@@ -659,12 +682,9 @@ def calibration_phase(camera_index=0, user=DEFAULT_USER, difficulty="Standard"):
             max_mad=MAX_MAD_TREE
         )
         if r is None:
-            cap.release(); cv2.destroyAllWindows(); return None
+            return None
         if r != "SKIP":
             profile["exercises"]["Tree Pose"] = {"hit": r[0], "tol": r[1]}
-
-    cap.release()
-    cv2.destroyAllWindows()
 
     required = ["Bodyweight Squat", "Lunge", "Push-Up", "Sit-Up", "Tree Pose"]
     missing = [e for e in required if e not in profile["exercises"]]
@@ -676,6 +696,9 @@ def calibration_phase(camera_index=0, user=DEFAULT_USER, difficulty="Standard"):
     print(f"✅ Calibration saved for user '{user}' -> {profile_path(user)}")
     return profile
 
+# ============================================================
+# EVAL
+# ============================================================
 def within(cur, base, tol):
     return abs(cur - base) <= tol
 
@@ -789,6 +812,9 @@ def evaluate_exercise_hit(title: str, lm, profile: dict, difficulty: str, smooth
 
     return None, None, ""
 
+# ============================================================
+# REP LOGIC
+# ============================================================
 def rep_state_new():
     return {"phase": "up", "in_rep": False, "hit": False, "good": 0, "bad": 0}
 
@@ -848,16 +874,14 @@ def update_lunge_rep(st, lk, rk, hit_knee):
             st["bad"] += 1
         reset_rep(st)
 
-def exercise_loop(camera_index=0, user=DEFAULT_USER, difficulty="Standard", profile=None):
+# ============================================================
+# EXERCISE LOOP
+# ============================================================
+def exercise_loop(cap, user=DEFAULT_USER, difficulty="Standard", profile=None):
     if profile is None:
         profile = load_profile(user)
     if profile is None:
         print("⚠️ No calibration profile. Please calibrate first.")
-        return
-
-    cap = cv2.VideoCapture(camera_index)
-    if not cap.isOpened():
-        print("⚠️ Camera not available.")
         return
 
     exercises = ["Bodyweight Squat", "Lunge", "Push-Up", "Sit-Up", "Tree Pose"]
@@ -912,7 +936,7 @@ def exercise_loop(camera_index=0, user=DEFAULT_USER, difficulty="Standard", prof
             title = exercises[ex_idx]
             cv2.putText(img, f"Exercise: {title}", (30, 40),
                         cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 0), 2)
-            cv2.putText(img, "Keys: N=Next  Q=Quit", (30, 80),
+            cv2.putText(img, "Keys: N=Next  Q=Quit  F=Toggle Fullscreen", (30, 80),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.75, (230, 230, 230), 2)
 
             display_good = None
@@ -978,14 +1002,14 @@ def exercise_loop(camera_index=0, user=DEFAULT_USER, difficulty="Standard", prof
                     cv2.putText(img, f"Reps BAD: {st['bad']}", (30, 270),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
 
-                # ---- Limb buzz control ----
                 limbs = limbs_for_bad_form(title, lm)
-
                 if display_good is False:
                     send_on_keepalive(limbs)
                 elif display_good is True:
                     if last_display.get(title) is not True:
                         send_off(limbs)
+                else:
+                    send_off(limbs)
 
                 last_display[title] = display_good
 
@@ -995,7 +1019,7 @@ def exercise_loop(camera_index=0, user=DEFAULT_USER, difficulty="Standard", prof
                 send_off_all()
                 last_display[title] = None
 
-            cv2.imshow("FitCorrect", img)
+            show_frame(img)
             key = cv2.waitKey(1) & 0xFF
             if key == ord("q"):
                 send_off_all()
@@ -1007,10 +1031,16 @@ def exercise_loop(camera_index=0, user=DEFAULT_USER, difficulty="Standard", prof
                 for k in reps:
                     reset_rep(reps[k])
                 ex_idx = (ex_idx + 1) % len(exercises)
+            elif key == ord("f"):
+                try:
+                    cur = cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_FULLSCREEN)
+                    make_fullscreen(WINDOW_NAME, enable=(cur != cv2.WINDOW_FULLSCREEN))
+                except Exception:
+                    pass
 
-    cap.release()
-    cv2.destroyAllWindows()
-
+# ============================================================
+# MAIN
+# ============================================================
 if __name__ == "__main__":
     import sys as _sys
 
@@ -1037,11 +1067,28 @@ if __name__ == "__main__":
         except Exception as e:
             print("⚠️ Failed to read UI profile.json:", e)
 
-    if do_calibrate:
-        prof = calibration_phase(camera_index=camera_index, user=user, difficulty=difficulty)
-        if prof is None:
-            print("⚠️ Calibration failed or incomplete.")
-            raise SystemExit(1)
-        exercise_loop(camera_index=camera_index, user=user, difficulty=difficulty, profile=prof)
-    else:
-        exercise_loop(camera_index=camera_index, user=user, difficulty=difficulty)
+    cap = cv2.VideoCapture(camera_index)
+    try:
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    except Exception:
+        pass
+
+    if not cap.isOpened():
+        print("⚠️ Camera not available.")
+        raise SystemExit(1)
+
+    make_fullscreen(WINDOW_NAME, True)
+
+    try:
+        if do_calibrate:
+            prof = calibration_phase(cap=cap, user=user, difficulty=difficulty)
+            if prof is None:
+                print("⚠️ Calibration failed or incomplete.")
+                raise SystemExit(1)
+            exercise_loop(cap=cap, user=user, difficulty=difficulty, profile=prof)
+        else:
+            exercise_loop(cap=cap, user=user, difficulty=difficulty)
+    finally:
+        send_off_all()
+        cap.release()
+        cv2.destroyAllWindows()
