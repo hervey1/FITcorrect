@@ -21,6 +21,13 @@ from collections import deque
 import urllib.request
 import numpy as np
 
+cv2.setUseOptimized(True)
+try:
+    cv2.setNumThreads(2)  # tweak: 2 or 4, depends on CPU
+except Exception:
+    pass
+
+
 # ============================================================
 # CONFIG
 # ============================================================
@@ -65,6 +72,8 @@ SQUAT_TOE_MIN, SQUAT_TOE_MAX = 15.0, 45.0
 mp_pose = mp.solutions.pose
 PL = mp_pose.PoseLandmark
 
+_last_wh = None
+
 # ============================================================
 # WINDOW (fullscreen + letterbox)
 # ============================================================
@@ -77,7 +86,7 @@ def make_fullscreen(window_name=WINDOW_NAME, enable=True):
     else:
         cv2.setWindowProperty(window_name, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_NORMAL)
 
-def _get_window_wh(window_name=WINDOW_NAME, fallback=(1280, 720)):
+def _get_window_wh(window_name=WINDOW_NAME, fallback=(800, 450)):
     try:
         x, y, w, h = cv2.getWindowImageRect(window_name)
         if w > 0 and h > 0:
@@ -104,9 +113,8 @@ def letterbox_to(img, target_w, target_h):
     return canvas
 
 def show_frame(img):
-    ww, wh = _get_window_wh(WINDOW_NAME)
-    out = letterbox_to(img, ww, wh)
-    cv2.imshow(WINDOW_NAME, out)
+    cv2.imshow(WINDOW_NAME, img)
+
 
 # ============================================================
 # ESP HTTP BUZZ (Pi -> ESP-01S)
@@ -237,14 +245,14 @@ def _to_px(img, xy):
     h, w = img.shape[:2]
     return int(xy[0] * w), int(xy[1] * h)
 
-def draw_points(img, lm, indices, color=(0, 255, 255), r=6):
+def draw_points(img, lm, indices, color=(0, 255, 255), r=4):
     for idx in indices:
         (xy, v) = lm_xyv(lm, idx)
         x, y = _to_px(img, xy)
         col = color if v >= VIS_THRESH else (0, 0, 255)
         cv2.circle(img, (x, y), r, col, -1)
 
-def draw_lines(img, lm, pairs, color=(0, 255, 255), t=3):
+def draw_lines(img, lm, pairs, color=(0, 255, 255), t=2):
     for a, b in pairs:
         (a_xy, a_v) = lm_xyv(lm, a)
         (b_xy, b_v) = lm_xyv(lm, b)
@@ -527,7 +535,7 @@ def _calibrate_one_metric(cap, pose, title, required_indices, draw_fn, metric_fn
         cv2.putText(img, "Keys: N=Skip  Q=Quit  F=Toggle Fullscreen", (30, 80),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.75, (230, 230, 230), 2)
 
-        if res.pose_landmarks:
+        if res is not None and res.pose_landmarks:
             lm = res.pose_landmarks.landmark
             draw_fn(img, lm)
 
@@ -611,16 +619,15 @@ def calibration_phase(cap, user=DEFAULT_USER, difficulty="Standard"):
     def draw_tree(img, lm):
         draw_subset(img, lm, TREE_IDX_NO_HEAD, TREE_CONN_NO_HEAD)
 
-    with mp_pose.Pose(min_detection_confidence=0.5, min_tracking_confidence=0.5) as pose:
-        r = _calibrate_one_metric(
-            cap, pose, "Squat (go to your lowest comfortable squat and hold)",
-            required_indices=SQUAT_SIDE["left"],
-            draw_fn=draw_squat,
-            metric_fn=metric_squat_knee,
-            accept_fn=plausibility_squat,
-            accept_range=(60, 150),
-            max_mad=MAX_MAD_DEG
-        )
+    with mp_pose.Pose(
+        static_image_mode=False,
+        model_complexity=0,
+        smooth_landmarks=True,
+        enable_segmentation=False,
+        min_detection_confidence=0.6,   # slightly higher for cleaner calibration
+        min_tracking_confidence=0.6
+    ) as pose:
+
         if r is None:
             return None
         if r != "SKIP":
@@ -963,7 +970,18 @@ def exercise_loop(cap, user=DEFAULT_USER, difficulty="Standard", profile=None, a
 
     last_display = {ex: None for ex in exercises}
 
-    with mp_pose.Pose(min_detection_confidence=0.5, min_tracking_confidence=0.5) as pose:
+    with mp_pose.Pose(
+        static_image_mode=False,
+        model_complexity=0,
+        smooth_landmarks=True,
+        enable_segmentation=False,
+        min_detection_confidence=0.5,
+        min_tracking_confidence=0.5
+    ) as pose:
+        frame_i = 0
+        POSE_EVERY_N = 2   # try 2 first, then 3 if needed
+        last_res = None
+
         while True:
             ret, frame = cap.read()
             if not ret:
@@ -971,7 +989,11 @@ def exercise_loop(cap, user=DEFAULT_USER, difficulty="Standard", profile=None, a
 
             frame = cv2.flip(frame, 1)
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            res = pose.process(rgb)
+            frame_i += 1
+            if frame_i % POSE_EVERY_N == 0:
+                last_res = pose.process(rgb)
+            res = last_res
+
             img = frame.copy()
 
             title = exercises[ex_idx]
@@ -1028,7 +1050,7 @@ def exercise_loop(cap, user=DEFAULT_USER, difficulty="Standard", profile=None, a
             display_good = None
             info = ""
 
-            if res.pose_landmarks:
+            if res is not None and res.pose_landmarks:
                 lm = res.pose_landmarks.landmark
                 draw_for_ex(img, lm, title)
 
@@ -1201,6 +1223,11 @@ if __name__ == "__main__":
             print("⚠️ Failed to read UI profile.json:", e)
 
     cap = cv2.VideoCapture(camera_index)
+
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 480)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 360)
+    cap.set(cv2.CAP_PROP_FPS, 30)
+
     try:
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     except Exception:
@@ -1210,7 +1237,7 @@ if __name__ == "__main__":
         print("⚠️ Camera not available.")
         raise SystemExit(1)
 
-    make_fullscreen(WINDOW_NAME, True)
+    make_fullscreen(WINDOW_NAME, False)
 
     try:
         if do_calibrate:
