@@ -1,17 +1,12 @@
 # ==============================
-# FILE: ui_launcher.py  (FULL, updated - "minimal" approach)
+# FILE: ui_launcher.py  (FULL, updated - difficulty page tweaks)
 #
-# What you asked for (minimal, no deep refactor):
-# 1) ✅ Profile setup is FULLSCREEN (CustomTkinter window)
-# 2) ✅ Seamless handoff UX: UI does NOT close; it hides while core runs, then returns
-#    (This avoids the annoying close/open of the PROFILE window.)
-# 3) ⚠️ True single-window camera inside UI is NOT done here (that’s the “embed” approach).
-#    This is minimal: core still uses OpenCV window, but launcher stays alive.
+# ✅ CHANGE:
+# - Difficulty page subheader shows "Assigned Difficulty: <difficulty>"
+# - Assigned difficulty card (icon + text) is larger
+# - Difficulty is computed from BMI ranges (already in your logic)
 #
-# Notes:
-# - Fullscreen toggle: F11
-# - Exit fullscreen: F11 again
-# - ESC still behaves like your “back” navigation (kept as-is)
+# Everything else is kept as-is.
 # ==============================
 
 import os
@@ -456,7 +451,7 @@ class FitCorrectUI(ctk.CTk):
             w.destroy()
 
     # ---------------------------
-    # CORE LAUNCH (minimal seamless UX)
+    # CORE LAUNCH (UPDATED LOGIC ONLY)
     # ---------------------------
     def _core_calibration_profile_path(self, user_id: str):
         uid = safe_id(user_id) or "DEFAULT"
@@ -486,12 +481,30 @@ class FitCorrectUI(ctk.CTk):
         self.profile["rep_goal"] = reps
         return True
 
-    def _launch_core(self):
+    def _run_and_return(self, cmd):
         """
         Minimal seamless transfer:
         - Launcher DOES NOT close.
-        - Launcher hides (withdraw) while core runs.
-        - When core exits, launcher returns to user list.
+        - Launcher hides (withdraw) while external script runs.
+        - When script exits, launcher returns.
+        """
+        self.update_idletasks()
+        self.withdraw()
+        try:
+            return subprocess.run(cmd, check=False).returncode
+        finally:
+            try:
+                self.deiconify()
+                self.lift()
+                self.focus_force()
+            except Exception:
+                pass
+
+    def _launch_core(self):
+        """
+        ✅ UPDATED FLOW (logic-only):
+        - If calibration exists: run exercise_launcher.py directly
+        - If not: run calibration_launcher.py first, then exercise_launcher.py
         """
         try:
             self.profile["last_updated"] = int(time.time())
@@ -500,48 +513,72 @@ class FitCorrectUI(ctk.CTk):
             self.profile["user"] = uid
 
             calib_path = self._core_calibration_profile_path(uid)
-            self.profile["has_calibration"] = os.path.exists(calib_path)
+            has_cal = os.path.exists(calib_path)
+            self.profile["has_calibration"] = has_cal
 
+            # Save UI profile (unchanged behavior)
             save_user_profile(self.profile)
 
+            # Keep writing profile.json (even if scripts don't use it yet)
             profile_json = os.path.join(SCRIPT_DIR, "profile.json")
             with open(profile_json, "w", encoding="utf-8") as f:
                 json.dump(self.profile, f, indent=2)
 
-            core_path = os.path.join(SCRIPT_DIR, "fitcorrect_core.py")
+            # Resolve reps (do not touch other UI pages; keep logic here)
+            reps_map = {"Beginner": 8, "Standard": 12, "Advanced": 16}
+            difficulty = (self.profile.get("difficulty") or "Standard").strip()
+            assigned_reps = self.profile.get("assigned_reps")
+            try:
+                assigned_reps = int(assigned_reps)
+            except Exception:
+                assigned_reps = int(reps_map.get(difficulty, 12))
 
-            if not os.path.exists(core_path):
-                messagebox.showerror("Launch Error", f"Missing file:\n{core_path}")
+            cam_index = self.profile.get("camera_index", 0)
+            try:
+                cam_index = int(cam_index)
+            except Exception:
+                cam_index = 0
+
+            calib_script = os.path.join(SCRIPT_DIR, "calibration_launcher.py")
+            ex_script = os.path.join(SCRIPT_DIR, "exercise_launcher.py")
+
+            if not os.path.exists(ex_script):
+                messagebox.showerror("Launch Error", f"Missing file:\n{ex_script}")
                 return
 
-            cmd = [sys.executable, core_path]
-            if not self.profile["has_calibration"]:
-                cmd.append("--calibrate")
-            cmd.append(profile_json)
+            # 1) If no calibration yet -> calibrate first
+            if not has_cal:
+                if not os.path.exists(calib_script):
+                    messagebox.showerror("Launch Error", f"Missing file:\n{calib_script}")
+                    return
 
-            # ✅ Hide launcher instead of closing it
-            self.update_idletasks()
-            self.withdraw()
+                # NOTE: calibration_launcher.py (as you sent) expects: user difficulty
+                cmd_cal = [sys.executable, calib_script, uid, difficulty]
+                rc = self._run_and_return(cmd_cal)
 
-            # Block until the core exits (so we can restore launcher)
-            subprocess.run(cmd, check=False)
+                # Re-check calibration file after running
+                has_cal = os.path.exists(calib_path)
+                self.profile["has_calibration"] = has_cal
+                save_user_profile(self.profile)
+
+                if rc != 0 or not has_cal:
+                    messagebox.showerror("Calibration Error", "Calibration failed or was incomplete.")
+                    return
+
+            # 2) Run exercise
+            cmd_ex = [
+                sys.executable, ex_script,
+                "--user", uid,
+                "--difficulty", difficulty,
+                "--reps", str(assigned_reps),
+                "--cam", str(cam_index),
+            ]
+            self._run_and_return(cmd_ex)
 
         except Exception as e:
-            try:
-                self.deiconify()
-            except Exception:
-                pass
-            messagebox.showerror("Launch Error", f"Failed to open fitcorrect_core.py\n\n{e}")
+            messagebox.showerror("Launch Error", f"Failed to launch core scripts.\n\n{e}")
             return
         finally:
-            # ✅ Bring launcher back after core closes
-            try:
-                self.deiconify()
-                self.lift()
-                self.focus_force()
-            except Exception:
-                pass
-
             # Refresh user list page
             try:
                 self._show_page(1)
@@ -838,7 +875,9 @@ class FitCorrectUI(ctk.CTk):
 
         self._validate_current = validate
 
+    # ✅ UPDATED difficulty page (big assigned visuals + subtitle shows assigned)
     def _page_difficulty_display(self):
+        # 1) Compute BMI -> assign difficulty/reps (existing logic)
         if not self._compute_bmi_and_assign():
             messagebox.showerror("BMI Error", "Could not compute BMI from selected height/weight ranges.")
             self._back()
@@ -846,11 +885,29 @@ class FitCorrectUI(ctk.CTk):
 
         self._validate_current = lambda: True
 
+        # 2) Normalize assigned difficulty label
+        raw = (self.profile.get("difficulty") or "Standard")
+        key = str(raw).strip().lower()
+        label_map = {"beginner": "Beginner", "standard": "Standard", "advanced": "Advanced"}
+        assigned = label_map.get(key, "Standard")
+        self.profile["difficulty"] = assigned
+
+        # 3) Update header subtitle to show result
+        self.page_subtitles[8] = f"Assigned Difficulty: {assigned}"
+
+        # 4) Reps map must be in this scope (fixes your old crash)
+        reps_map = {
+            "Beginner": 8,
+            "Standard": 12,
+            "Advanced": 16,
+        }
+        self.profile["assigned_reps"] = int(reps_map.get(assigned, 12))
+
         container = ctk.CTkFrame(self.content, fg_color=THEME_BG_WHITE)
-        container.pack(fill="both", expand=True, pady=(0, 0))
+        container.pack(fill="both", expand=True)
 
         cards_frame = ctk.CTkFrame(container, fg_color=THEME_BG_WHITE)
-        cards_frame.place(relx=0.5, rely=0.35, anchor="center")
+        cards_frame.place(relx=0.5, rely=0.42, anchor="center")
 
         paths = {
             "Beginner": os.path.join(SCRIPT_DIR, "beginner.png"),
@@ -858,8 +915,8 @@ class FitCorrectUI(ctk.CTk):
             "Advanced": os.path.join(SCRIPT_DIR, "advanced.png")
         }
 
-        SIZE_SMALL = (219, 120)
-        SIZE_LARGE = (302, 165)
+        SIZE_SMALL = (230, 130)
+        SIZE_LARGE = (390, 217.5)  # much bigger for assigned
 
         self.imgs = {}
         images_loaded = True
@@ -880,34 +937,40 @@ class FitCorrectUI(ctk.CTk):
         def update_visuals(val):
             for v, w in self.card_widgets.items():
                 is_sel = (v == val)
-                w["frame"].configure(fg_color=COLOR_SELECTED if is_sel else THEME_BG_WHITE)
-                w["frame"].configure(border_color=w["color"] if is_sel else THEME_BG_WHITE)
-                w["frame"].configure(border_width=4 if is_sel else 2)
+                w["frame"].configure(
+                    fg_color=COLOR_SELECTED if is_sel else THEME_BG_WHITE,
+                    border_color=w["color"] if is_sel else THEME_BG_WHITE,
+                    border_width=6 if is_sel else 2,
+                )
 
                 if images_loaded and w["icon"] is not None:
                     new_img = self.imgs[v]["large"] if is_sel else self.imgs[v]["small"]
                     w["icon"].configure(image=new_img)
 
-                new_font = ("Tilt Warp", 32 if is_sel else 24, "bold")
-                w["label"].configure(font=new_font)
+                w["label"].configure(font=("Tilt Warp", 54 if is_sel else 24, "bold"))
 
-                if "reps_label" in w and w["reps_label"] is not None:
+                if w.get("reps_label") is not None:
                     w["reps_label"].configure(
-                        font=("Tilt Warp", 20, "bold") if is_sel else ("Tilt Warp", 18),
+                        font=("Tilt Warp", 30 if is_sel else 18, "bold" if is_sel else "normal"),
                         text_color=w["color"]
                     )
 
         def build_card(col_idx, label, color):
-            card = ctk.CTkFrame(cards_frame, fg_color=THEME_BG_WHITE, corner_radius=8,
-                                border_width=2, border_color=THEME_BG_WHITE)
-            card.grid(row=0, column=col_idx, padx=18, sticky="nsew")
+            card = ctk.CTkFrame(
+                cards_frame,
+                fg_color=THEME_BG_WHITE,
+                corner_radius=14,
+                border_width=2,
+                border_color=THEME_BG_WHITE
+            )
+            card.grid(row=0, column=col_idx, padx=28, sticky="nsew")
 
             icon_lbl = None
             if images_loaded:
                 icon_lbl = ctk.CTkLabel(card, text="", image=self.imgs[label]["small"])
-                icon_lbl.pack(pady=(6, 3), padx=5)
+                icon_lbl.pack(pady=(10, 8), padx=10)
             else:
-                ctk.CTkLabel(card, text="[IMG]", text_color="gray").pack(pady=(6, 3))
+                ctk.CTkLabel(card, text="[IMG]", text_color="gray").pack(pady=(10, 8))
 
             text_lbl = ctk.CTkLabel(
                 card,
@@ -915,13 +978,7 @@ class FitCorrectUI(ctk.CTk):
                 font=("Tilt Warp", 24, "bold"),
                 text_color=color
             )
-            text_lbl.pack(padx=15, pady=(2, 0))
-
-            reps_map = {
-                "Beginner": 8,
-                "Standard": 12,
-                "Advanced": 16,
-            }
+            text_lbl.pack(padx=18, pady=(2, 0))
 
             reps_lbl = ctk.CTkLabel(
                 card,
@@ -929,8 +986,7 @@ class FitCorrectUI(ctk.CTk):
                 font=("Tilt Warp", 18),
                 text_color=color
             )
-
-            reps_lbl.pack(pady=(2, 6))
+            reps_lbl.pack(pady=(4, 14))
 
             self.card_widgets[label] = {
                 "frame": card,
@@ -944,20 +1000,10 @@ class FitCorrectUI(ctk.CTk):
         build_card(1, "Standard", COLOR_STANDARD)
         build_card(2, "Advanced", COLOR_ADVANCED)
 
-        raw = (self.profile.get("difficulty") or "Standard")
-        key = str(raw).strip().lower()
-        label_map = {"beginner": "Beginner", "standard": "Standard", "advanced": "Advanced"}
-        assigned = label_map.get(key, "Standard")
-
-        self.profile["difficulty"] = assigned
-        self.profile["assigned_reps"] = int(reps_map.get(assigned, 12))
-
-
         update_visuals(assigned)
         self.after(10, lambda: update_visuals(assigned))
 
-        ctk.CTkLabel(container, text="PRESS ENTER TO START", font=("Tilt Warp", 18), text_color="gray").place(relx=0.5, rely=0.92, anchor="center")
-
+        ctk.CTkLabel(container, text="PRESS ENTER TO START", font=("Tilt Warp", 22), text_color="gray").place(relx=0.5, rely=0.92, anchor="center")
         self.nav_items.append({"widget": None, "action": self._next})
 
     # ==========================================================
