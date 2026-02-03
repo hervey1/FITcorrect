@@ -367,7 +367,7 @@ def plausibility_tree(lm):
 def _calibrate_one_metric(
     cap, pose, title,
     required_indices, draw_fn, metric_fn, accept_fn,
-    accept_range=None, max_mad=MAX_MAD_DEG
+    accept_range=None, max_mad=MAX_MAD_DEG, tol_floor=0.03
 ):
     samples = []
     hold_start = None
@@ -378,9 +378,14 @@ def _calibrate_one_metric(
             continue
 
         frame = cv2.flip(frame, 1)
+
+        # ✅ force a bigger working canvas (prevents huge text when fullscreen stretches)
+        TARGET_W, TARGET_H = 1280, 720
+        frame = cv2.resize(frame, (TARGET_W, TARGET_H), interpolation=cv2.INTER_LINEAR)
+
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         res = pose.process(rgb)
-        img = frame.copy()
+        img = frame  # no need to copy
 
         cv2.putText(img, f"Calibration: {title}", (30, 40),
                     cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 0), 2)
@@ -425,7 +430,7 @@ def _calibrate_one_metric(
                                 hold_start = None
                                 samples.clear()
                             else:
-                                tol = max(8.0, 2.0 * s)
+                                tol = max(float(tol_floor), 2.0 * s)
                                 return m, tol
                 else:
                     hold_start = None
@@ -663,7 +668,7 @@ if __name__ == "__main__":
         print("⚠️ Camera not available.")
         raise SystemExit(1)
 
-    make_fullscreen(WINDOW_NAME, False)
+    make_fullscreen(WINDOW_NAME, True)
 
     try:
         prof = calibration_phase(cap=cap, user=user, difficulty=difficulty)

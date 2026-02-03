@@ -307,9 +307,21 @@ class FitCorrectUI(ctk.CTk):
         ctk.set_appearance_mode("Light")
         self.title("FitCorrect")
 
-        # ✅ Fullscreen launcher
+        # ✅ Fullscreen launcher (Wayland-friendly, still uses attributes fullscreen)
         self.resizable(True, True)
-        self.attributes("-fullscreen", True)
+
+        def _wayland_fullscreen_retry(n=12):
+            try:
+                self.attributes("-fullscreen", True)  # master method
+                self.lift()
+                self.focus_force()
+                self.update_idletasks()
+            except Exception:
+                pass
+            if n > 0:
+                self.after(120, lambda: _wayland_fullscreen_retry(n - 1))
+
+        self.after(0, _wayland_fullscreen_retry)
 
         self.configure(fg_color=THEME_BG_WHITE)
         self.protocol("WM_DELETE_WINDOW", self.on_closing)
@@ -432,7 +444,8 @@ class FitCorrectUI(ctk.CTk):
     def _toggle_fullscreen(self):
         try:
             cur = bool(self.attributes("-fullscreen"))
-            self.attributes("-fullscreen", not cur)
+            self.after(0, lambda: self.attributes("-fullscreen", True))
+            self.after(50, lambda: (self.lift(), self.focus_force()))
         except Exception:
             pass
 
@@ -683,6 +696,12 @@ class FitCorrectUI(ctk.CTk):
         scroll_w = min(950, int(sw * 0.60))
         scroll_h = min(760, int(sh * 0.62))
 
+        # Button sizing (so "+ ADD USER" matches the combined width of user + delete)
+        USER_BTN_W = int(scroll_w * 0.72)
+        DEL_BTN_W = 100
+        BTN_GAP = 10
+        ADD_BTN_W = USER_BTN_W + BTN_GAP + DEL_BTN_W
+
         self.user_scroll = ctk.CTkScrollableFrame(
             center_frame,
             fg_color=THEME_BG_WHITE,
@@ -690,6 +709,20 @@ class FitCorrectUI(ctk.CTk):
             height=scroll_h,
         )
         self.user_scroll.pack()
+
+        # Hide the visible scrollbar but keep scrolling behavior (mousewheel/keys).
+        try:
+            sb = getattr(self.user_scroll, "_scrollbar", None)
+            if sb is not None:
+                try:
+                    sb.grid_remove()
+                except Exception:
+                    try:
+                        sb.pack_forget()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
 
         self._user_canvas, self._user_inner = self._resolve_scroll_parts()
 
@@ -746,20 +779,20 @@ class FitCorrectUI(ctk.CTk):
                 text_color="#4EB977",
                 font=("Tilt Warp", 28),
                 height=88,
-                width=int(scroll_w * 0.72),
+                width=USER_BTN_W,
                 hover_color="#D1D5DB",
                 command=lambda u=uid: select_existing(u)
             )
-            user_btn.pack(side="left", padx=(0, 10))
+            user_btn.pack(side="left", padx=(0, BTN_GAP))
 
             del_btn = ctk.CTkButton(
                 row,
-                text="🗑",
+                text="X",
                 fg_color="#EF4444",
                 text_color="white",
                 font=("Arial", 28, "bold"),
                 height=88,
-                width=100,
+                width=DEL_BTN_W,
                 hover_color="#DC2626",
                 command=lambda u=uid: delete_profile(u)
             )
@@ -775,7 +808,7 @@ class FitCorrectUI(ctk.CTk):
             text_color="white",
             font=("Tilt Warp", 28),
             height=88,
-            width=int(scroll_w * 0.83),
+            width=ADD_BTN_W,
             hover_color="#34D399",
             command=add_user_auto
         )
@@ -848,17 +881,20 @@ class FitCorrectUI(ctk.CTk):
 
             self.nav_items.append({"widget": wrapper, "action": lambda o=opt: toggle(o)})
 
+        bottom = ctk.CTkFrame(container, fg_color=THEME_BG_WHITE)
+        bottom.pack(side="bottom", pady=24)
+
         done_btn = ctk.CTkButton(
-            container,
-            text=" CONFIRM SELECTION ",
+            bottom,
+            text="Confirm Selection",
             fg_color=THEME_GREEN,
-            font=("Tilt Warp", 20, "bold"),
+            font=("Tilt Warp", 26, "bold"),
             text_color="white",
-            height=60,
-            width=320,
+            height=78,
+            width=420,
             command=self._next
         )
-        done_btn.pack(pady=24)
+        done_btn.pack()
         self.nav_items.append({"widget": done_btn, "action": self._next})
 
         def validate():
@@ -937,59 +973,95 @@ class FitCorrectUI(ctk.CTk):
         def update_visuals(val):
             for v, w in self.card_widgets.items():
                 is_sel = (v == val)
-                w["frame"].configure(
-                    fg_color=COLOR_SELECTED if is_sel else THEME_BG_WHITE,
-                    border_color=w["color"] if is_sel else THEME_BG_WHITE,
-                    border_width=6 if is_sel else 2,
+
+                # Outer "border" frame: show/hide by changing its fg_color + padding
+                w["border"].configure(
+                    fg_color=w["color"] if is_sel else THEME_BG_WHITE
                 )
 
+                # Padding creates the visible "thickness" of the border
+                pad = 8 if is_sel else 0
+                w["card"].pack_configure(padx=pad, pady=pad)
+
+                # Card background
+                w["card"].configure(
+                    fg_color="#FFFFFF" if is_sel else THEME_BG_WHITE
+                )
+
+                # Optional tint inside the card
+                w["inner"].configure(
+                    fg_color=COLOR_SELECTED if is_sel else THEME_BG_WHITE
+                )
+
+                # Icon size swap
                 if images_loaded and w["icon"] is not None:
                     new_img = self.imgs[v]["large"] if is_sel else self.imgs[v]["small"]
                     w["icon"].configure(image=new_img)
 
-                w["label"].configure(font=("Tilt Warp", 54 if is_sel else 24, "bold"))
+                # Text sizing
+                w["label"].configure(
+                    font=("Tilt Warp", 54 if is_sel else 24, "bold"),
+                    text_color=w["color"]
+                )
 
-                if w.get("reps_label") is not None:
-                    w["reps_label"].configure(
-                        font=("Tilt Warp", 30 if is_sel else 18, "bold" if is_sel else "normal"),
-                        text_color=w["color"]
-                    )
+                # Reps styling
+                w["reps_label"].configure(
+                    font=("Tilt Warp", 30 if is_sel else 18, "bold" if is_sel else "normal"),
+                    text_color=w["color"]
+                )
 
         def build_card(col_idx, label, color):
-            card = ctk.CTkFrame(
+            # BORDER WRAPPER (this is the "border")
+            border = ctk.CTkFrame(
                 cards_frame,
                 fg_color=THEME_BG_WHITE,
-                corner_radius=14,
-                border_width=2,
-                border_color=THEME_BG_WHITE
+                corner_radius=18
             )
-            card.grid(row=0, column=col_idx, padx=28, sticky="nsew")
+            border.grid(row=0, column=col_idx, padx=28, sticky="nsew")
+
+            # REAL CARD inside the border wrapper
+            card = ctk.CTkFrame(
+                border,
+                fg_color=THEME_BG_WHITE,
+                corner_radius=14
+            )
+            # start with no padding (no visible border until selected)
+            card.pack(fill="both", expand=True, padx=0, pady=0)
+
+            # Center contents vertically
+            inner = ctk.CTkFrame(card, fg_color=THEME_BG_WHITE)
+            inner.pack(fill="both", expand=True)
+            inner.grid_rowconfigure(0, weight=1)
+            inner.grid_rowconfigure(4, weight=1)
+            inner.grid_columnconfigure(0, weight=1)
 
             icon_lbl = None
             if images_loaded:
-                icon_lbl = ctk.CTkLabel(card, text="", image=self.imgs[label]["small"])
-                icon_lbl.pack(pady=(10, 8), padx=10)
+                icon_lbl = ctk.CTkLabel(inner, text="", image=self.imgs[label]["small"])
+                icon_lbl.grid(row=1, column=0, pady=(0, 6), padx=10)
             else:
-                ctk.CTkLabel(card, text="[IMG]", text_color="gray").pack(pady=(10, 8))
+                ctk.CTkLabel(inner, text="[IMG]", text_color="gray").grid(row=1, column=0, pady=(0, 6))
 
             text_lbl = ctk.CTkLabel(
-                card,
+                inner,
                 text=label,
                 font=("Tilt Warp", 24, "bold"),
                 text_color=color
             )
-            text_lbl.pack(padx=18, pady=(2, 0))
+            text_lbl.grid(row=2, column=0, padx=18, pady=(0, 0))
 
             reps_lbl = ctk.CTkLabel(
-                card,
+                inner,
                 text=f"{reps_map.get(label, 12)} reps",
                 font=("Tilt Warp", 18),
                 text_color=color
             )
-            reps_lbl.pack(pady=(4, 14))
+            reps_lbl.grid(row=3, column=0, pady=(6, 0))
 
             self.card_widgets[label] = {
-                "frame": card,
+                "border": border,   # outer wrapper = border
+                "card": card,       # inner card
+                "inner": inner,
                 "color": color,
                 "icon": icon_lbl,
                 "label": text_lbl,
@@ -1000,14 +1072,136 @@ class FitCorrectUI(ctk.CTk):
         build_card(1, "Standard", COLOR_STANDARD)
         build_card(2, "Advanced", COLOR_ADVANCED)
 
+
+
         update_visuals(assigned)
         self.after(10, lambda: update_visuals(assigned))
 
-        ctk.CTkLabel(container, text="PRESS ENTER TO START", font=("Tilt Warp", 22), text_color="gray").place(relx=0.5, rely=0.92, anchor="center")
-        self.nav_items.append({"widget": None, "action": self._next})
+        confirm_btn = ctk.CTkButton(
+            container,
+            text="Confirm",
+            fg_color=THEME_GREEN,
+            text_color="white",
+            font=("Tilt Warp", 26, "bold"),
+            height=78,
+            width=420,
+            hover_color="#34D399",
+            command=self._next
+        )
+        confirm_btn.place(relx=0.5, rely=0.85, anchor="center")
+        self.nav_items.append({"widget": confirm_btn, "action": self._next})
+
+    
 
     # ==========================================================
-    # NAVIGATION CONTROLLER
+        # CALIBRATION PRIMER PAGES (after difficulty page)
+    # ==========================================================
+    def _page_calibration_primer_1(self):
+        self._validate_current = lambda: True
+
+        container = ctk.CTkFrame(self.content, fg_color=THEME_BG_WHITE)
+        container.pack(fill="both", expand=True)
+
+        bottom = ctk.CTkFrame(container, fg_color=THEME_BG_WHITE)
+        bottom.pack(side="bottom", pady=20)
+
+        # Image (keep aspect ratio, no stretching)
+        img_path = os.path.join(SCRIPT_DIR, "calibration.png")
+        if os.path.exists(img_path):
+            try:
+                pil_img = Image.open(img_path)
+                iw, ih = pil_img.size
+
+                sw = self.winfo_screenwidth()
+                sh = self.winfo_screenheight()
+
+                # Fit inside a reasonable box
+                max_w = min(720, int(sw * 0.38))
+                max_h = min(420, int(sh * 0.38))
+
+                scale = min(max_w / max(iw, 1), max_h / max(ih, 1))
+                out_w = max(1, int(iw * scale))
+                out_h = max(1, int(ih * scale))
+
+                cal_img = ctk.CTkImage(pil_img, size=(out_w, out_h))
+                ctk.CTkLabel(container, text="", image=cal_img).place(relx=0.5, rely=0.35, anchor="center")
+                self._calib_primer_img = cal_img  # keep a ref
+            except Exception:
+                ctk.CTkLabel(container, text="[calibration.png failed to load]", font=("Arial", 16), text_color="gray").place(relx=0.5, rely=0.40, anchor="center")
+        else:
+            ctk.CTkLabel(container, text="[calibration.png missing]", font=("Arial", 16), text_color="gray").place(relx=0.5, rely=0.40, anchor="center")
+
+        ctk.CTkLabel(
+            container,
+            text="The next steps measure your movement range to improve posture detection.",
+            font=("Arial", 28),
+            text_color=THEME_DARK_TEXT,
+            wraplength=min(1200, int(self.winfo_screenwidth() * 0.70)),
+            justify="center"
+        ).place(relx=0.5, rely=0.72, anchor="center")
+
+        btn = ctk.CTkButton(
+            bottom,
+            text="Continue",
+            fg_color=THEME_GREEN,
+            text_color="white",
+            font=("Tilt Warp", 26, "bold"),
+            height=78,
+            width=420,
+            hover_color="#34D399",
+            command=self._next
+        )
+        btn.pack()
+
+        self.nav_items.append({"widget": btn, "action": self._next})
+
+    def _page_calibration_primer_2(self):
+        self._validate_current = lambda: True
+
+        container = ctk.CTkFrame(self.content, fg_color=THEME_BG_WHITE)
+        container.pack(fill="both", expand=True)
+
+        bottom = ctk.CTkFrame(container, fg_color=THEME_BG_WHITE)
+        bottom.pack(side="bottom", pady=20)
+
+        instructions = (
+            "Here’s what to do:\n\n"
+            "• Ensure the camera can see your entire body.\n"
+            "• Stand still in a neutral position for a few seconds.\n"
+            "• Perform the guided movements (arm raises, torso bend, knee flexion).\n"
+            "• Keep your movements smooth and within your natural range of motion."
+        )
+
+        ctk.CTkLabel(
+            container,
+            text=instructions,
+            font=("Arial", 44),
+            text_color=THEME_DARK_TEXT,
+            justify="left",
+            anchor="w",
+            wraplength=min(1300, int(self.winfo_screenwidth() * 0.80)),
+        ).place(relx=0.5, rely=0.35, anchor="center")
+
+        def ready_and_start():
+            # Move forward with the calibration phase (if missing) then proceed.
+            self._launch_core()
+
+        btn = ctk.CTkButton(
+            bottom,
+            text="I'm Ready",
+            fg_color=THEME_GREEN,
+            text_color="white",
+            font=("Tilt Warp", 26, "bold"),
+            height=78,
+            width=420,
+            hover_color="#34D399",
+            command=ready_and_start
+        )
+        btn.pack()
+
+        self.nav_items.append({"widget": btn, "action": ready_and_start})
+    # ==========================================================
+# NAVIGATION CONTROLLER
     # ==========================================================
     def _build_pages(self):
         self.pages = [
@@ -1020,6 +1214,8 @@ class FitCorrectUI(ctk.CTk):
             lambda: self._page_choice("exercise_freq", EXERCISE_FREQ_OPTIONS),  # 6
             self._page_injuries,                                       # 7
             self._page_difficulty_display,                             # 8
+            self._page_calibration_primer_1,                            # 9
+            self._page_calibration_primer_2,                            # 10
         ]
 
         self.page_subtitles = [
@@ -1032,6 +1228,8 @@ class FitCorrectUI(ctk.CTk):
             "How often do you exercise?",
             "Do you have existing pain/injury in any of these areas?",
             "Assigned Difficulty",
+            "Calibration Phase",
+            "Calibration Phase",
         ]
 
     def _show_page(self, idx):
@@ -1059,19 +1257,36 @@ class FitCorrectUI(ctk.CTk):
         else:
             self.header.grid()
 
-        self.title_lbl.configure(text="PROFILE SETUP")
-        try:
-            self.subtitle_lbl.configure(text=self.page_subtitles[self.page_index])
-        except Exception:
-            self.subtitle_lbl.configure(text="")
+        is_calib_primer = self.page_index in (9, 10)
 
-        if self.page_index < 2:
+        # Title: swap "Profile Setup" -> "Calibration Phase" on primer pages
+        self.title_lbl.configure(text="CALIBRATION PHASE" if is_calib_primer else "PROFILE SETUP")
+
+        # Subtitle: avoid duplicating "Calibration Phase" on primer pages
+        if is_calib_primer:
+            self.subtitle_lbl.grid_remove()
+        else:
+            try:
+                self.subtitle_lbl.configure(text=self.page_subtitles[self.page_index])
+            except Exception:
+                self.subtitle_lbl.configure(text="")
+
+        # Progress bar: hidden before the questions, and also hidden on primer pages
+        if self.page_index < 2 or is_calib_primer:
             self.progress_bar.grid_remove()
         else:
             self.progress_bar.grid()
             total_steps = 7
             step_num = max(0, self.page_index - 1)
             self.progress_bar.set(step_num / total_steps)
+
+        # Remove the space between content and header for calibration primer pages
+        if is_calib_primer:
+            self.content.grid_configure(pady=(0, 0))
+        else:
+            self.content.grid_configure(pady=(20, 0))
+
+
 
     def _next(self):
         if self.page_index == len(self.pages) - 1:
