@@ -1,12 +1,14 @@
 # ==============================
-# FILE: ui_launcher.py  (FULL, updated - difficulty page tweaks)
+# FILE: ui_launcher.py  (FULL, updated - user select nav fix)
 #
 # ✅ CHANGE:
-# - Difficulty page subheader shows "Assigned Difficulty: <difficulty>"
-# - Assigned difficulty card (icon + text) is larger
-# - Difficulty is computed from BMI ranges (already in your logic)
+# - On Select User page:
+#   - Up/Down navigates between user profiles (and +ADD USER), not delete buttons
+#   - Right arrow moves from user -> delete
+#   - Left arrow moves from delete -> user
+#   - Down from delete goes to next user's profile
 #
-# Everything else is kept as-is.
+# Everything else kept as-is.
 # ==============================
 
 import os
@@ -768,7 +770,8 @@ class FitCorrectUI(ctk.CTk):
         if not users:
             ctk.CTkLabel(self.user_scroll, text="No users found.", font=("Tilt Warp", 22), text_color="gray").pack(pady=(0, 20))
 
-        for uid in users:
+        # IMPORTANT: build nav_items with row/col metadata so arrows behave sanely
+        for row_index, uid in enumerate(users):
             row = ctk.CTkFrame(self.user_scroll, fg_color=THEME_BG_WHITE)
             row.pack(pady=8)
 
@@ -798,8 +801,22 @@ class FitCorrectUI(ctk.CTk):
             )
             del_btn.pack(side="left")
 
-            self.nav_items.append({"widget": user_btn, "action": lambda u=uid: select_existing(u)})
-            self.nav_items.append({"widget": del_btn, "action": lambda u=uid: delete_profile(u)})
+            # row/col navigation model:
+            # col=0 => user button, col=1 => delete button
+            self.nav_items.append({
+                "widget": user_btn,
+                "action": lambda u=uid: select_existing(u),
+                "row": row_index,
+                "col": 0,
+                "type": "user"
+            })
+            self.nav_items.append({
+                "widget": del_btn,
+                "action": lambda u=uid: delete_profile(u),
+                "row": row_index,
+                "col": 1,
+                "type": "delete"
+            })
 
         add_btn = ctk.CTkButton(
             self.user_scroll,
@@ -813,7 +830,15 @@ class FitCorrectUI(ctk.CTk):
             command=add_user_auto
         )
         add_btn.pack(pady=12)
-        self.nav_items.append({"widget": add_btn, "action": add_user_auto})
+
+        # Make +ADD USER a "row" too (col=0 only)
+        self.nav_items.append({
+            "widget": add_btn,
+            "action": add_user_auto,
+            "row": len(users),
+            "col": 0,
+            "type": "add"
+        })
 
         self.after(30, self._scroll_nav_into_view_if_needed)
 
@@ -1072,8 +1097,6 @@ class FitCorrectUI(ctk.CTk):
         build_card(1, "Standard", COLOR_STANDARD)
         build_card(2, "Advanced", COLOR_ADVANCED)
 
-
-
         update_visuals(assigned)
         self.after(10, lambda: update_visuals(assigned))
 
@@ -1091,10 +1114,8 @@ class FitCorrectUI(ctk.CTk):
         confirm_btn.place(relx=0.5, rely=0.85, anchor="center")
         self.nav_items.append({"widget": confirm_btn, "action": self._next})
 
-    
-
     # ==========================================================
-        # CALIBRATION PRIMER PAGES (after difficulty page)
+    # CALIBRATION PRIMER PAGES (after difficulty page)
     # ==========================================================
     def _page_calibration_primer_1(self):
         self._validate_current = lambda: True
@@ -1200,8 +1221,9 @@ class FitCorrectUI(ctk.CTk):
         btn.pack()
 
         self.nav_items.append({"widget": btn, "action": ready_and_start})
+
     # ==========================================================
-# NAVIGATION CONTROLLER
+    # NAVIGATION CONTROLLER
     # ==========================================================
     def _build_pages(self):
         self.pages = [
@@ -1286,8 +1308,6 @@ class FitCorrectUI(ctk.CTk):
         else:
             self.content.grid_configure(pady=(20, 0))
 
-
-
     def _next(self):
         if self.page_index == len(self.pages) - 1:
             self._launch_core()
@@ -1324,9 +1344,28 @@ class FitCorrectUI(ctk.CTk):
         if self.page_index == 1:
             self.after(10, self._scroll_nav_into_view_if_needed)
 
+    # ----------------------------
+    # NAV: UPDATED USER SELECT NAV
+    # ----------------------------
     def _nav_up(self, e=None):
         if self.page_index == 8:
             return
+
+        # Special navigation rules for Select User page
+        if self.page_index == 1 and self.nav_items and (0 <= self.nav_index < len(self.nav_items)):
+            cur = self.nav_items[self.nav_index]
+            cur_row = cur.get("row")
+            # always go to previous row's USER button (col=0)
+            if cur_row is not None:
+                target_row = cur_row - 1
+                for i in range(len(self.nav_items) - 1, -1, -1):
+                    item = self.nav_items[i]
+                    if item.get("row") == target_row and item.get("col") == 0:
+                        self.nav_index = i
+                        self._highlight_nav_item()
+                        self.after(10, self._scroll_nav_into_view_if_needed)
+                        return
+            # fallback to normal
         if self.nav_index > 0:
             self.nav_index -= 1
             self._highlight_nav_item()
@@ -1336,6 +1375,21 @@ class FitCorrectUI(ctk.CTk):
     def _nav_down(self, e=None):
         if self.page_index == 8:
             return
+
+        # Special navigation rules for Select User page
+        if self.page_index == 1 and self.nav_items and (0 <= self.nav_index < len(self.nav_items)):
+            cur = self.nav_items[self.nav_index]
+            cur_row = cur.get("row")
+            # always go to next row's USER button (col=0)
+            if cur_row is not None:
+                target_row = cur_row + 1
+                for i, item in enumerate(self.nav_items):
+                    if item.get("row") == target_row and item.get("col") == 0:
+                        self.nav_index = i
+                        self._highlight_nav_item()
+                        self.after(10, self._scroll_nav_into_view_if_needed)
+                        return
+            # fallback to normal
         if self.nav_index < len(self.nav_items) - 1:
             self.nav_index += 1
             self._highlight_nav_item()
@@ -1346,9 +1400,35 @@ class FitCorrectUI(ctk.CTk):
         if self.page_index == 8:
             return
 
+        if self.page_index != 1 or not self.nav_items or not (0 <= self.nav_index < len(self.nav_items)):
+            return
+
+        cur = self.nav_items[self.nav_index]
+        # If currently on delete button, go back to user button in same row
+        if cur.get("col") == 1 and cur.get("row") is not None:
+            row = cur.get("row")
+            for i, item in enumerate(self.nav_items):
+                if item.get("row") == row and item.get("col") == 0:
+                    self.nav_index = i
+                    self._highlight_nav_item()
+                    return
+
     def _nav_right(self, e=None):
         if self.page_index == 8:
             return
+
+        if self.page_index != 1 or not self.nav_items or not (0 <= self.nav_index < len(self.nav_items)):
+            return
+
+        cur = self.nav_items[self.nav_index]
+        # If currently on user button, go to delete in same row (if it exists)
+        if cur.get("col") == 0 and cur.get("row") is not None:
+            row = cur.get("row")
+            for i, item in enumerate(self.nav_items):
+                if item.get("row") == row and item.get("col") == 1:
+                    self.nav_index = i
+                    self._highlight_nav_item()
+                    return
 
     def _nav_select(self, e=None):
         if self.page_index == 8:

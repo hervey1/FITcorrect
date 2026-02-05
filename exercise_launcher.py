@@ -818,18 +818,28 @@ def exercise_loop(cap, user, difficulty, assigned_reps, pose_every_n=2,
                 t = time.perf_counter()
                 draw_profiler(img, profiler)
                 show_frame(img)
-                key = cv2.waitKey(1) & 0xFF
+                
+                key = cv2.waitKeyEx(1)
+
+
+                
                 prof["ui_ms"].append(_ms(time.perf_counter() - t))
                 prof["loop_ms"].append(_ms(time.perf_counter() - t0))
 
-                if key == ord("q"):
+                
+
+                BACK_KEYS  = {ord("q"), 8, 127}
+                RIGHT_KEYS = {ord("n"), 2555904, 65363}
+                UP_KEYS    = {ord("f"), 2490368, 65362}
+
+                if key in BACK_KEYS:
                     send_off_all(enable_buzz=enable_buzz)
                     break
-                if key == ord("n"):
+                if key in RIGHT_KEYS:
                     in_rest = False
                     reset_for_next()
                     ex_idx = (ex_idx + 1) % len(exercises)
-                if key == ord("f"):
+                if key in UP_KEYS:
                     try:
                         cur = cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_FULLSCREEN)
                         make_fullscreen(WINDOW_NAME, enable=(cur != cv2.WINDOW_FULLSCREEN))
@@ -973,18 +983,22 @@ def exercise_loop(cap, user, difficulty, assigned_reps, pose_every_n=2,
             t = time.perf_counter()
             draw_profiler(img, profiler)
             show_frame(img)
-            key = cv2.waitKey(1) & 0xFF
+            key = cv2.waitKeyEx(1)
             prof["ui_ms"].append(_ms(time.perf_counter() - t))
             prof["loop_ms"].append(_ms(time.perf_counter() - t0))
 
-            if key == ord("q"):
+            BACK_KEYS  = {ord("q"), 8, 127} 
+            RIGHT_KEYS = {ord("n"), 2555904, 65363}
+            UP_KEYS    = {ord("f"), 2490368, 65362}
+
+            if key in BACK_KEYS:
                 send_off_all(enable_buzz=enable_buzz)
                 break
-            elif key == ord("n"):
+            elif key in RIGHT_KEYS:
                 send_off_all(enable_buzz=enable_buzz)
                 reset_for_next()
                 ex_idx = (ex_idx + 1) % len(exercises)
-            elif key == ord("f"):
+            elif key in UP_KEYS:
                 try:
                     cur = cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_FULLSCREEN)
                     make_fullscreen(WINDOW_NAME, enable=(cur != cv2.WINDOW_FULLSCREEN))

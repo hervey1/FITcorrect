@@ -449,12 +449,18 @@ def _calibrate_one_metric(
                         cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 165, 255), 2)
 
         show_frame(img)
-        key = cv2.waitKey(1) & 0xFF
-        if key == ord("q"):
+        key = cv2.waitKeyEx(1)   # use Ex version
+
+
+        BACK_KEYS  = {ord("q"), 8, 127}
+        RIGHT_KEYS = {ord("n"), 2555904, 65363}
+        UP_KEYS    = {ord("f"), 2490368, 65362}
+
+        if key in BACK_KEYS:
             return None
-        if key == ord("n"):
+        if key in RIGHT_KEYS:
             return "SKIP"
-        if key == ord("f"):
+        if key in UP_KEYS:
             try:
                 cur = cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_FULLSCREEN)
                 make_fullscreen(WINDOW_NAME, enable=(cur != cv2.WINDOW_FULLSCREEN))
